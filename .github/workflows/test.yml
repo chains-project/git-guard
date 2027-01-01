@@ -1,0 +1,25 @@
+name: test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y python3-pytest
+      - run: python3 -m pytest -q tests
+      - name: install, enforce, remove
+        run: |
+          ./install.sh
+          test "$(git-guard mode)" = report
+          git init -q /tmp/r && git -C /tmp/r config core.fsmonitor /tmp/none
+          git -C /tmp/r status
+          ./install.sh --enforce
+          if git -C /tmp/r status; then echo 'git started'; exit 1; fi
+          echo 'section mytool' | sudo tee -a /etc/git-guard.conf
+          ./install.sh --report
+          test "$(cat /etc/git-guard.conf)" = "$(printf 'report\nsection mytool')"
+          git status
+          ./install.sh --remove
+          git -C /tmp/r status
