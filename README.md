@@ -17,7 +17,7 @@ To approve them, in a terminal: git-guard approve DIR
 Linux, with `rustc`, and `dpkg-divert` (Debian, Ubuntu). One Rust file, no dependency.
 
 ```bash
-./install.sh             # /usr/bin/git becomes git-guard, git itself /usr/bin/git.distrib; it only reports
+./install.sh             # /usr/bin/git becomes git-guard, git itself /usr/bin/git.distrib; it only reports. Same for /usr/lib/git-core/git
 git-guard report         # what it would have stopped so far
 git-guard approve DIR    # your answer, for this value of the setting or this content of the hook
 ./install.sh --enforce   # from now on, git stops
@@ -26,7 +26,10 @@ git-guard approve DIR    # your answer, for this value of the setting or this co
 
 Clone it where no sandboxed agent can write: `install.sh` asks for sudo. For an account without sudo, `./install.sh --print-root` prints the command for the one that has it.
 
-Installing replaces the file `/usr/bin/git`. A sandbox that allows programs by inode, such as nono with `command_policies`, then refuses git in the sessions already open: restart them, or
+git puts `/usr/lib/git-core` first on the `PATH` of its hooks and aliases, so the `git` they start is the copy there. The first version left
+that one alone: run `./install.sh` again.
+
+Installing replaces the files `/usr/bin/git` and `/usr/lib/git-core/git`. A sandbox that allows programs by inode, such as nono with `command_policies`, then refuses git in the sessions already open: restart them, or
 use `git.distrib` there.
 
 - `git-guard check DIR`: what is not approved there
@@ -46,14 +49,16 @@ The [tests](tests/test_git_guard.py) run 14 attacks: each is stopped, and all bu
 It does not cover:
 
 - a setting changed between its check and git's own reading
-- what an approved hook runs in turn, such as a script in the repository: approve only hooks that run what the agent cannot write
+- what an approved hook runs in turn, such as a script in the repository: approve only hooks that run what the agent cannot write. The git
+  commands in it are checked
+- git commands started under a name of their own, such as `git-upload-pack` or `/usr/lib/git-core/git-status`
 - programs with a git library of their own (libgit2, JGit), or that call `/usr/bin/git.distrib`
 - the hooks of another local repository that you push to
 - what else you run from the repository: a Makefile, tests, an editor's project settings
 
 In a sandbox that closes `~/.config/git-guard`, it steps aside: a program started there gains nothing.
 
-It costs 3 to 10 ms a call.
+It costs 3 to 10 ms a call, also for the git processes that git starts itself: a command on many submodules, or `git gc`, can take 0.1 s longer.
 
 ## Development
 
