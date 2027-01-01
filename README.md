@@ -26,6 +26,9 @@ git-guard approve DIR    # your answer, for this value of the setting or this co
 
 Clone it where no sandboxed agent can write: `install.sh` asks for sudo. For an account without sudo, `./install.sh --print-root` prints the command for the one that has it.
 
+Installing replaces the file `/usr/bin/git`. A sandbox that allows programs by inode, such as nono with `command_policies`, then refuses git in the sessions already open: restart them, or
+use `git.distrib` there.
+
 - `git-guard check DIR`: what is not approved there
 - `git-guard approve --everywhere DIR`: the same setting in every repository, such as a credential helper of yours
 - `GIT_GUARD=off git ...`: past it, once
