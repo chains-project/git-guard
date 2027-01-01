@@ -315,6 +315,14 @@ def test_a_section_that_git_does_not_know(box: Box) -> None:
     assert box.git("status").returncode == 128
 
 
+def test_how_git_writes_to_disk_starts_nothing(box: Box) -> None:
+    """Claude Code sets it in the temporary repositories where it compares files."""
+    box.real("config", "core.fsync", "none")
+    assert box.git("status").returncode == 0 and box.guard("check").stdout == ""
+    box.real("config", "core.fsmonitor", str(box.evil))
+    assert box.git("status").returncode == 128
+
+
 def test_usage(box: Box) -> None:
     for a in ([], ["x"], ["check", "a", "b"], ["check", "--all"], ["check", "/nowhere"], ["report", "x"]):
         assert box.guard(*a).returncode == 2

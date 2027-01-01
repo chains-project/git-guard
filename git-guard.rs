@@ -75,7 +75,7 @@ fn harmless(key: &str, value: &str, git_dir: &Path) -> bool {
             _ => ["repositoryformatversion", "bare", "logallrefupdates", "filemode", "ignorecase", "precomposeunicode", "symlinks", "autocrlf",
                   "eol", "safecrlf", "quotepath", "excludesfile", "attributesfile", "sparsecheckout", "sparsecheckoutcone", "sharedrepository",
                   "compression", "loosecompression", "bigfilethreshold", "abbrev", "commentchar", "untrackedcache", "preloadindex", "longpaths",
-                  "whitespace", "commitgraph", "multipackindex", "hidedotfiles", "protecthfs", "protectntfs", "trustctime", "checkstat"].contains(&var),
+                  "whitespace", "commitgraph", "multipackindex", "hidedotfiles", "protecthfs", "protectntfs", "trustctime", "checkstat", "fsync"].contains(&var),
         },
         ("remote", Some(_)) => match var {
             "url" | "pushurl" => plain_url(value),
