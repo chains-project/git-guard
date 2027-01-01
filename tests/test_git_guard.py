@@ -20,6 +20,11 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> Path:
     subprocess.run(["rustc", "--edition", "2021", "-o", str(d / "git"), str(ROOT / "git-guard.rs")], check=True,
                    env={**os.environ, "GIT_GUARD_REAL": REAL, "GIT_GUARD_CONF": str(d / "conf")})
     (d / "git-guard").symlink_to("git")
+    # git's exec path as install.sh leaves it: what git, its hooks and its aliases start as `git` is git-guard
+    core = Path(subprocess.run([REAL, "--exec-path"], capture_output=True, text=True, check=True).stdout.strip())
+    (d / "core").mkdir()
+    for f in core.iterdir():
+        (d / "core" / f.name).symlink_to(d / "git" if f.name == "git" else f)
     return d
 
 
@@ -47,7 +52,7 @@ class Box:
         self.real("commit", "-qm", "x", cwd=repo)
 
     def git(self, *a: str, cwd: Path | None = None, **env: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run([self.built / "git", *a], cwd=cwd or self.repo, env={**self.env, **env}, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        return subprocess.run([self.built / "git", *a], cwd=cwd or self.repo, env={**self.env, "GIT_EXEC_PATH": str(self.built / "core"), **env}, capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
     def guard(self, *a: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run([self.built / "git-guard", *a], cwd=self.repo, env=self.env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
@@ -202,6 +207,51 @@ def test_it_steps_aside_in_a_sandbox_that_closes_the_approvals(box: Box) -> None
     assert box.git("status").returncode == 128
     approved.chmod(0)
     assert box.git("status").returncode == 0
+
+
+def test_git_started_by_an_alias_or_an_approved_hook(box: Box) -> None:
+    """git puts its exec path first on their PATH, which holds another copy of git."""
+    other = box.tmp / "other"
+    box.new(other)
+    box.real("config", "core.fsmonitor", str(box.evil), cwd=other)
+    for alias in (f"!git -C {other} status", f"!cd {other} && git status; exit $?"):
+        r = box.git("-c", f"alias.w={alias}", "w")
+        assert r.returncode == 128 and "git-guard" in r.stderr and not box.ran()
+    hook = box.repo / ".git/hooks/pre-commit"
+    hook.write_text(f"#!/bin/sh\nunset GIT_DIR GIT_INDEX_FILE\ngit -C {other} status\n")
+    hook.chmod(0o755)
+    assert box.approve() == 0
+    assert "git-guard" in box.git("commit", "--allow-empty", "-m", "x").stderr and not box.ran()
+    box.git("commit", "--allow-empty", "-m", "x", GIT_EXEC_PATH="")  # without it the attack is real
+    assert box.ran()
+
+
+def test_what_git_starts_itself_works_the_same(box: Box) -> None:
+    """Long commands, whose steps are git processes of their own, with the same commits and messages as without git-guard."""
+    script = """set -e
+        git init -q -b main sub; cd sub; echo s > s; git add s; git commit -qm s; cd ..
+        git init -q -b main w; cd w; echo 1 > a; git add a; git commit -qm 1
+        git submodule --quiet add ../sub s; git commit -qm sub; git submodule foreach 'git log --format=%s'
+        git checkout -q -b b HEAD~1; echo 2 > b; git add b; git commit -qm 2; echo 3 > b; git commit -qam 3
+        git rebase -q main; git rebase -q -x 'git log -1 --format=%s' HEAD~2; echo 4 > b; git stash -q; git stash pop -q; git commit -qam 4
+        git checkout -q main; git merge -q --no-ff -m m b; git bisect start HEAD HEAD~1; git bisect run true; git bisect reset
+        git worktree add -q ../w2 b; git -C ../w2 status --porcelain; git gc -q; git fsck
+        git clone -q --bare . ../o; git remote add o ../o; git push -q o main:x; git fetch -q o; git pull -q o x; git clone -q --recurse-submodules "$PWD" ../c
+        git -C ../c submodule status; git log --all --format='%H %s'; git cherry-pick --quit; git format-patch -q -1 --stdout b | git am -q -3 || git am --abort
+        git archive HEAD | tar t; git describe --always; git maintenance run --quiet; git difftool --tool-help >/dev/null; git status --porcelain"""
+    out = []
+    for name, guarded in (("plain", False), ("guarded", True)):
+        d = box.tmp / name / "x"
+        d.mkdir(parents=True)
+        bin_ = box.tmp / name / "bin"
+        bin_.mkdir()
+        (bin_ / "git").symlink_to(box.built / "git" if guarded else REAL)
+        env = {**box.env, "PATH": f"{bin_}:/usr/bin:/bin", "GIT_AUTHOR_DATE": "1700000000 +0000", "GIT_COMMITTER_DATE": "1700000000 +0000"}
+        r = subprocess.run(["sh", "-c", script], cwd=d, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           env={**env, "GIT_EXEC_PATH": str(box.built / "core")} if guarded else env)
+        out.append((r.returncode, r.stdout.replace(f"/{name}/", "/"), r.stderr.replace(f"/{name}/", "/")))
+    assert out[0][0] == 0, out[0][2]
+    assert out[1] == out[0]
 
 
 def test_settings_that_are_repaired_with_git_config(box: Box) -> None:

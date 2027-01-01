@@ -2,12 +2,12 @@
 //!
 //! A coding agent in a sandbox writes the repository it works on. git starts programs that a repository names
 //! (core.fsmonitor, filters, hooks, ext:: remotes...), so a `git status` outside the sandbox would run what the agent
-//! chose. Installed as /usr/bin/git (install.sh), it reads these settings, which runs nothing, then becomes the real git.
+//! chose. Installed as /usr/bin/git and /usr/lib/git-core/git, which hooks and aliases start (install.sh), it reads these settings, which runs nothing, then becomes the real git.
 //! What is neither known to be harmless nor approved is written down (mode `report`) or stops git (mode `enforce`).
 //! Called as `git-guard`, it is the operator's command: see USAGE.
 //!
 //! Not covered: a process that changes the settings between the check and git's own reading; what an approved hook
-//! runs in turn; the hooks of another local repository that one pushes to; programs with a git library of their own.
+//! runs in turn, git aside; git commands under a name of their own (git-upload-pack); the hooks of another local repository that one pushes to; programs with a git library of their own.
 use std::collections::BTreeSet;
 use std::env;
 use std::ffi::{OsStr, OsString};
