@@ -58,7 +58,8 @@ It does not cover:
 
 In a sandbox that closes `~/.config/git-guard`, it steps aside: a program started there gains nothing.
 
-It costs 3 to 10 ms a call, also for the git processes that git starts itself: a command on many submodules, or `git gc`, can take 0.1 s longer.
+It costs 3 to 10 ms a call, also for the git processes that git starts itself: a command on many submodules, or `git gc`, takes longer.
+This grows with the number of submodules: with 5, `git submodule status` takes 0.1 s more; with 40, 2 to 3 s more, and `git submodule update` 1 s.
 
 ## Development
 

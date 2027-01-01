@@ -254,6 +254,41 @@ def test_what_git_starts_itself_works_the_same(box: Box) -> None:
     assert out[1] == out[0]
 
 
+def test_a_submodule_that_git_is_cloning(box: Box) -> None:
+    """A parallel `git submodule update` starts git while the repositories of other submodules are half made."""
+    other = box.tmp / "other"
+    box.new(other)
+    half = "mkdir -p {0}/refs; echo ref: refs/heads/main > {0}/HEAD; touch {0}/config; "
+    here, there = half.format(box.repo / ".git/modules/m"), half.format(other / ".git/modules/m")
+
+    def after(script: str) -> subprocess.CompletedProcess[str]:
+        shutil.rmtree(box.repo / ".git/modules", ignore_errors=True)
+        return box.git("-c", f"alias.w=!{script}", "w")
+
+    r = after(f"{here} exec git status")  # exec: git itself is the parent, as in a submodule update
+    assert r.returncode == 0, r.stderr
+    # not when another program is between them, nor in another repository, nor for a repository that can be read
+    for script in (f"{here} git status; exit $?", f"{here} unset GIT_GUARD_CHECKED; exec git status", f"{there} exec git -C {other} status",
+                   f"{here} touch .git/modules/m/x; mkdir .git/modules/m/objects; git config -f .git/modules/m/config core.fsmonitor {box.evil}; exec git status"):
+        r = after(script)
+        assert r.returncode == 128 and "git-guard" in r.stderr, script
+    after(here + "true")
+    assert box.git("status").returncode == 128
+    assert not box.ran()
+
+
+def test_submodules_that_are_cloned_in_parallel(box: Box) -> None:
+    top = box.tmp / "top"
+    box.new(top)
+    for i in range(12):
+        box.real("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", str(box.repo), f"m{i}", cwd=top)
+    box.real("commit", "-qm", "m", cwd=top)
+    for i in range(3):
+        box.real("clone", "-q", str(top), f"c{i}", cwd=box.tmp)
+        r = box.git("submodule", "--quiet", "update", "--init", "--jobs", "12", cwd=box.tmp / f"c{i}")
+        assert (r.returncode, r.stderr) == (0, "")
+
+
 def test_settings_that_are_repaired_with_git_config(box: Box) -> None:
     box.real("config", "core.fsmonitor", str(box.evil))
     assert box.git("config", "--unset", "core.fsmonitor").returncode == 0 and box.git("status").returncode == 0

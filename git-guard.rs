@@ -31,6 +31,9 @@ const HOOKS: &[&str] = &["applypatch-msg", "pre-applypatch", "post-applypatch", 
 /// Variables that tell git which repository it is in: a submodule is asked without them.
 const PLACE: &[&str] = &["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY"];
 
+/// Process and repository of the last check, for the git that git starts: `PID DIR`.
+const CHECKED: &str = "GIT_GUARD_CHECKED";
+
 // Tests build with other places.
 fn real() -> &'static str { option_env!("GIT_GUARD_REAL").unwrap_or("/usr/bin/git.distrib") }
 fn conf() -> &'static str { option_env!("GIT_GUARD_CONF").unwrap_or("/etc/git-guard.conf") }
@@ -135,21 +138,42 @@ fn git(before: &[OsString], args: &[&str], inner: bool) -> Command {
 
 fn text(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
 
+/// Whether the real git, checked in this repository, is the parent. It can be cloning submodules at the same time, so one that
+/// cannot be read yet is no reason to stop. The variable alone proves nothing: an editor or a shell started by git inherits it.
+fn started_by_git(common: &Path) -> bool {
+    let parent = std::os::unix::process::parent_id();
+    let mut mark = OsString::from(format!("{parent} "));
+    mark.push(common);
+    env::var_os(CHECKED).is_some_and(|v| v == mark)
+        && fs::read_link(format!("/proc/{parent}/exe")).is_ok_and(|exe| fs::canonicalize(real()).is_ok_and(|r| r == exe))
+}
+
 /// Add what this repository, and those in it that git enters, would start. Err: could not look.
-fn look(before: &[OsString], inner: bool, seen: &mut BTreeSet<PathBuf>, out: &mut BTreeSet<Finding>) -> Result<(), String> {
+/// `cloning`: skip those in it that cannot be read, see started_by_git.
+fn look(before: &[OsString], inner: bool, cloning: bool, seen: &mut BTreeSet<PathBuf>, out: &mut BTreeSet<Finding>) -> Result<(), String> {
     let fail = |e: io::Error| format!("{}: {e}", real());
     // at the same time: this is in front of every git command
     let settings = git(before, &["config", "--null", "--list", "--show-scope", "--includes"], inner).spawn().map_err(fail)?;
     let place = git(before, &["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--git-path", "hooks"], inner).output().map_err(fail)?;
     let settings = settings.wait_with_output().map_err(fail)?;
     if !place.status.success() { // no repository here
-        return if inner && before[0] != "-C" { Err(format!("cannot open {}", before[0].to_string_lossy())) } else { Ok(()) };
+        return if inner && !cloning && before[0] != "-C" { Err(format!("cannot open {}", before[0].to_string_lossy())) } else { Ok(()) };
     }
     let place = text(&place.stdout);
     let mut lines = place.lines().map(PathBuf::from);
     let (Some(git_dir), Some(common), Some(hooks)) = (lines.next(), lines.next(), lines.next()) else { return Err("rev-parse".into()) };
     if !seen.insert(git_dir.clone()) { return Ok(()); }
-    if !settings.status.success() { return Err(format!("cannot read the settings of {}", common.display())); }
+    if !settings.status.success() {
+        if inner && cloning { return Ok(()); }
+        return Err(format!("cannot read the settings of {}", common.display()));
+    }
+    let cloning = if inner { cloning } else {
+        let cloning = started_by_git(&common);
+        let mut mark = OsString::from(format!("{} ", std::process::id())); // this process becomes git
+        mark.push(&common);
+        env::set_var(CHECKED, mark);
+        cloning
+    };
     let repo = common.to_string_lossy().into_owned();
     let mut fields = settings.stdout.split(|b| *b == 0);
     while let (Some(scope), Some(entry)) = (fields.next(), fields.next()) {
@@ -178,24 +202,24 @@ fn look(before: &[OsString], inner: bool, seen: &mut BTreeSet<PathBuf>, out: &mu
             for e in git(&at, &["ls-files", "-s", "-z"], true).output().map_err(fail)?.stdout.split(|b| *b == 0).filter(|e| e.starts_with(b"160000 ")) {
                 let Some(tab) = e.iter().position(|b| *b == b'\t') else { continue };
                 let sub = top.join(OsStr::from_bytes(&e[tab + 1..]));
-                if fs::symlink_metadata(sub.join(".git")).is_ok() { look(&["-C".into(), sub.into()], true, seen, out)?; }
+                if fs::symlink_metadata(sub.join(".git")).is_ok() { look(&["-C".into(), sub.into()], true, cloning, seen, out)?; }
             }
         }
     }
-    modules(&common.join("modules"), 6, seen, out)
+    modules(&common.join("modules"), 6, cloning, seen, out)
 }
 
 /// The repositories of submodules, also those that are not checked out now.
-fn modules(dir: &Path, depth: u8, seen: &mut BTreeSet<PathBuf>, out: &mut BTreeSet<Finding>) -> Result<(), String> {
+fn modules(dir: &Path, depth: u8, cloning: bool, seen: &mut BTreeSet<PathBuf>, out: &mut BTreeSet<Finding>) -> Result<(), String> {
     let Ok(list) = fs::read_dir(dir) else { return Ok(()) };
     for e in list.flatten().filter(|e| e.path().is_dir()) {
         if e.path().join("config").is_file() && e.path().join("HEAD").exists() {
             let mut at = OsString::from("--git-dir=");
             at.push(e.path());
             // its work tree can be gone; git fetch enters it like this
-            look(&[at, "--work-tree=.".into()], true, seen, out)?;
+            look(&[at, "--work-tree=.".into()], true, cloning, seen, out)?;
         } else if depth > 0 {
-            modules(&e.path(), depth - 1, seen, out)?;
+            modules(&e.path(), depth - 1, cloning, seen, out)?;
         }
     }
     Ok(())
@@ -241,7 +265,7 @@ fn as_git(name: &OsStr, args: &[OsString]) -> ! {
     let confined = approvals().is_some_and(|p| fs::File::open(p).is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied));
     if name != "git" || config || nothing || confined || env::var_os("GIT_GUARD").is_some_and(|v| v == "off") { become_git(name, args) }
     let mut found = BTreeSet::new();
-    let looked = look(&before, false, &mut BTreeSet::new(), &mut found);
+    let looked = look(&before, false, false, &mut BTreeSet::new(), &mut found);
     let left = unapproved(found);
     let command = command.map(|c| c.to_string_lossy().into_owned()).unwrap_or_default();
     if left.is_empty() && looked.is_ok() { become_git(name, args) }
@@ -266,7 +290,7 @@ fn as_guard(args: &[String]) -> i32 {
         let mut found = BTreeSet::new();
         let dir = rest.get(1).map(|d| d.as_str()).unwrap_or(".");
         if !Path::new(dir).is_dir() { eprintln!("git-guard: {dir}: no such directory"); exit(2) }
-        if let Err(e) = look(&["-C".into(), dir.into()], true, &mut BTreeSet::new(), &mut found) { eprintln!("git-guard: {e}"); exit(3) }
+        if let Err(e) = look(&["-C".into(), dir.into()], true, false, &mut BTreeSet::new(), &mut found) { eprintln!("git-guard: {e}"); exit(3) }
         unapproved(found)
     };
     match verb.as_str() {
